@@ -7,8 +7,8 @@
 **Latency-aware scheduling for Linux EEVDF.**<br>
 *Less guessing. More measuring. Better responsiveness under load.*
 
-![Version](https://img.shields.io/badge/version-1.0.3-blue)
-![Linux](https://img.shields.io/badge/Linux-7.3.4-FCC624?logo=linux&logoColor=black)
+![Version](https://img.shields.io/badge/version-1.0.4-blue)
+![Linux](https://img.shields.io/badge/Linux-7.4-FCC624?logo=linux&logoColor=black)
 ![Status](https://img.shields.io/badge/status-stable-brightgreen)
 ![License](https://img.shields.io/badge/license-GPL--2.0-green)
 
@@ -31,17 +31,17 @@ If it did not, the task gets a small, strictly limited head start the next time 
 
 ![Wake-up latency (p99) under 16 CPU hogs: about 2.6 ms on upstream Linux 7.3.4, about 17 µs with CLASP](assets/CLASP-Results.webp)
 
-**About 150× lower tail latency under load.** With 16 CPU hogs competing for the same CPU, 99% of wake-ups ran within **17 µs** with CLASP, against **2.6 ms** on stock Linux 7.3.4, while throughput stayed within a few percent. See [Benchmarks](#benchmarks) for the full numbers.
+**About 150× lower tail latency under load.** With 16 CPU hogs competing for the same CPU, 99% of wake-ups ran in about **17 µs** with CLASP, against **2.6 ms** on stock Linux 7.3.4, while throughput stayed within a few percent. See [Benchmarks](#benchmarks) for the full numbers.
 
 ## Why CLASP?
 
 - 🎯 **Measures instead of guessing** — reacts to the delay a task really experienced, not to assumptions about what kind of task it is.
 - 🪙 **Explicitly bounded** — a per-task budget caps how much extra CPU time a boost can cost.
 - ⚖️ **Keeps weights as they are** — task weights (nice levels) and the kernel's load tracking are never modified.
-- 🚫 **Lightweight** — no per-tick work; CLASP only acts on task events such as wake-up, sleep, and fork.
+- 🚫 **Lightweight** — no per-tick work; CLASP only acts on task events such as wake-up, sleep, and fork, and those hooks are inlined into the scheduler core.
 - 🌱 **Cheap fork handling** — constant-time work at fork, and children of rapid forkers start without a boost.
 - ⚡ **Runtime switch** — one `sysctl` turns it off, and the wake/sleep hooks are bypassed while it is off.
-- 🧩 **Small and self-contained** — a single patch of about 1,100 lines across seven kernel files, built on EEVDF rather than replacing it.
+- 🧩 **Small and self-contained** — a single patch of about 1,200 lines across seven kernel files, built on EEVDF rather than replacing it.
 
 ## How it works
 
@@ -52,11 +52,11 @@ If it did not, the task gets a small, strictly limited head start the next time 
 3. **Boost on a miss, and remember it.** A wait longer than the target raises the task's boost and holds it for 10–50 ms, so one bad wake-up is not forgotten before the next one arrives. Once the task is comfortably on time again, the boost decays step by step.
 4. **Grant a head start, not a promotion.** A boosted task is placed earlier in the run queue when it wakes, and may preempt the running task when needed. Its weight and time slice stay the same, and a per-task budget (at most 8 ms by default) limits the extra CPU time it can use.
 
-**Guardrails.** Only ordinary (`SCHED_NORMAL`) tasks that sleep regularly qualify. CPU-bound tasks (busy more than 80% of the time), fork-heavy process trees, and tasks that sleep for less than 100 µs at a time get no boost. The stock scheduler already serves that last group well.
+**Guardrails.** Only ordinary (`SCHED_NORMAL`) tasks that sleep regularly qualify. CPU-bound tasks (busy more than 80% of the time), fork-heavy process trees, and tasks that sleep for less than 100 µs at a time get no boost. The stock scheduler already serves that last group well, so CLASP keeps those short sleeps on a fast path that skips the control loop.
 
 ## CLASP vs. BORE
 
-| | BORE 7.x | CLASP 1.0.3 |
+| | BORE 7.x | CLASP 1.0.4 |
 |---|---|---|
 | What it watches | How long a task runs between sleeps (burst time) | How long a task actually waits to run after waking |
 | Approach | Open-loop: maps burst time to priority | Closed-loop: measures, corrects, measures again |
@@ -72,7 +72,7 @@ This table compares design, not benchmark results. The measurements below are ag
 ## Benchmarks
 
 > [!NOTE]
-> **Test setup:** Intel i9-14900HX host running CachyOS; QEMU/KVM guest with 8 vCPUs and 4 GiB RAM. The upstream comparison uses two Linux 7.3.4 builds (clang 23.1.5, 1000 Hz tick, full preemption) that differ only in whether CLASP is compiled in. All numbers come from this one host and a second guest VM running on it, so treat them as a reference, not as a guarantee for your workload.
+> **Test setup:** Intel i9-14900HX host running CachyOS; QEMU/KVM guest with 8 vCPUs and 4 GiB RAM. The upstream comparison uses two Linux 7.3.4 builds (clang 23.1.5, 1000 Hz tick, full preemption) that differ only in whether CLASP is compiled in. The CLASP 1.0.4 numbers come from a Linux 7.4 build (clang 23.1.7, same configuration) with CLASP switched on and off at runtime. All numbers come from this one host and a second guest VM running on it, so treat them as a reference, not as a guarantee for your workload.
 
 ### Wake-up latency under load: CLASP vs. upstream
 
@@ -85,7 +85,7 @@ One task wakes another through a pipe every millisecond while 16 busy-looping th
 
 p99 is the delay that 99% of wake-ups stay under; p999 covers 99.9%. Upstream is quick most of the time, but at least one wake-up in a hundred waits a full time slice of about 2.6 ms. CLASP removes that tail: its worst run measured 17.8 µs at p99 and 45.8 µs at p999.
 
-These matched runs were recorded with CLASP 1.0.1. Version 1.0.3 keeps the same latency behavior with lower overhead, and was re-checked with the on/off tests further down.
+These matched runs were recorded with CLASP 1.0.1. Versions 1.0.3 and 1.0.4 keep the same latency behavior with lower overhead, and were re-checked with the on/off tests further down.
 
 ### Throughput: CLASP vs. upstream
 
@@ -97,7 +97,24 @@ Pipe results are millions of messages/s with 1, 4, and 8 pairs; CPU is billions 
 | **CLASP 1.0.1** (off-phase first) | **1.777** | **5.742** | **10.342** | **5.532** | **705** |
 | **CLASP 1.0.1** (on-phase first) | **1.741** | **5.828** | **10.279** | **5.606** | **705** |
 
-The two CLASP rows are separate boots with the on/off test order reversed. Against upstream, pipe throughput ranged from −4.0% to +0.6%, CPU throughput from +1.4% to +2.8%, and fork throughput was unchanged. These are single runs, so read them as "no large cost" rather than as a throughput win.
+The two CLASP rows are separate boots with the on/off test order reversed. Against upstream, pipe throughput ranged from −4.0% to +0.6%, CPU throughput from +1.4% to +2.8%, and fork throughput was unchanged. These are single runs, so read them as "no large cost" rather than as a throughput win. Version 1.0.4 cut the remaining overhead further; see the on/off results below.
+
+### CLASP 1.0.4 on vs. off
+
+The full benchmark ran twice on the Linux 7.4 build, switching CLASP on and off at runtime and reversing the phase order in the second boot. These are single runs on the 8-vCPU benchmark guest.
+
+| Probe | CLASP on | CLASP off |
+|---|---:|---:|
+| IPC p99, 16 hogs | 16.8–18.2 µs | 2393–2498 µs |
+| IPC p999, 16 hogs | 33.6–69.9 µs | 2775–4695 µs |
+| Timer p99, 16 hogs | 52.9–53.0 µs | 2657–2718 µs |
+| Timer p999, 16 hogs | 56.8–63.8 µs | 10.7–16.0 ms |
+| Timer p99, 4 hogs + 2 forkers | 53.7–54.2 µs | 1100–1488 µs |
+| Pipe 1 / 4 / 8 (M msgs/s) | 1.90–2.00 / 6.18–6.41 / 10.99–11.45 | 1.88–1.89 / 6.32–6.56 / 11.18–11.79 |
+| CPU (G ops/s) | 5.618–5.637 | 5.566–5.704 |
+| Fork (forks/s) | 704–705 | 706 |
+
+In the timer probe the sleeping task's own timer competes with the hogs, so its ~52 µs floor shows up even with CLASP on; the IPC probe, where the waker runs on another vCPU, isolates the scheduling tail. With CLASP on, throughput ranged from −2.9% to +6.3% of off on pipes, −1.2% to +0.9% on CPU, and within 0.3% on fork.
 
 ### On a live system: CLASP on vs. off
 
@@ -132,11 +149,11 @@ Build and file workloads show no systematic throughput cost, while p99 and p999 
 
 ## Install
 
-CLASP ships as a single patch for a pristine Linux source tree. The reference target is **upstream Linux 7.3.4**.
+CLASP ships as a single patch for a pristine Linux source tree. The reference target is **upstream Linux 7.4**; a patch for Linux 7.3.4 (`patches/stable/0001-linux7.3.4-clasp-1.0.4.patch`) is also available.
 
 ```sh
-cd linux-7.3.4
-patch -p1 < /path/to/patches/stable/0001-linux7.3.4-clasp-1.0.3.patch
+cd linux-7.4
+patch -p1 < /path/to/patches/stable/0001-linux7.4-clasp-1.0.4.patch
 
 make olddefconfig        # CONFIG_SCHED_CLASP defaults to y
 make -j"$(nproc)"
@@ -187,7 +204,7 @@ It measures wake-up latency plus pipe, CPU, and fork throughput, and automatical
 
 ## Status
 
-CLASP 1.0.3 is the current stable release. It is still a young project, and these areas have not been validated yet:
+CLASP 1.0.4 is the current stable release. It is still a young project, and these areas have not been validated yet:
 
 - **More machines** — all results so far come from one host, and worst-case (maximum) latency has not yet been separated from host and start-up noise.
 - **CPU topology** — SMT siblings and shared-cache effects are not specially handled yet.

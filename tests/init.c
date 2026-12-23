@@ -135,6 +135,39 @@ static int cmdline_has(const char *needle)
 	return strstr(buf, needle) != NULL;
 }
 
+/*
+ * Optional kernel command line override for experiments:
+ *   clasp.min_sleep=N   -> /proc/sys/kernel/sched_clasp_min_sleep_us
+ */
+static void apply_cmdline_tunables(void)
+{
+	char buf[1024];
+	char val[16];
+	const char *needle = "clasp.min_sleep=";
+	char *p;
+	ssize_t n;
+	size_t i = 0;
+	int fd = open("/proc/cmdline", O_RDONLY);
+
+	if (fd < 0)
+		return;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return;
+	buf[n] = 0;
+
+	p = strstr(buf, needle);
+	if (!p)
+		return;
+	p += strlen(needle);
+	while (*p >= '0' && *p <= '9' && i < sizeof(val) - 1)
+		val[i++] = *p++;
+	val[i] = 0;
+	if (i)
+		write_str("/proc/sys/kernel/sched_clasp_min_sleep_us", val);
+}
+
 static void suite(const char *tag)
 {
 	out("PHASE %s\n", tag);
@@ -187,6 +220,8 @@ int main(void)
 	has_clasp = access("/proc/sys/kernel/sched_clasp", F_OK) == 0;
 	has_bore = access("/proc/sys/kernel/sched_bore", F_OK) == 0;
 	out("CONTROLS clasp=%d bore=%d\n", has_clasp, has_bore);
+	if (has_clasp)
+		apply_cmdline_tunables();
 
 	if (cmdline_has("clasp.quick=1")) {
 		out("QUICK\n");
